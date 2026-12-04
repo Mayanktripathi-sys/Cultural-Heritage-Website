@@ -1,0 +1,297 @@
+/* Delhi Heritage Trail - the 16 automated checks (Table 7 of the report)
+
+   How to run (needs Node.js and Playwright):
+     npm install playwright
+     npx playwright install chromium
+     node tests/check-site.js
+
+   The script serves the project folder on a local port, opens each page in
+   Chromium at 1280, 768 and 375 px, and prints PASS or FAIL for every check.
+   Run it from the project folder or from the tests folder. */
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const { chromium } = require("playwright");
+
+const ROOT = path.resolve(process.argv[2] || path.join(__dirname, ".."));
+const PAGES = ["index.html", "monuments.html", "gallery.html", "festivals.html", "contact.html"];
+const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml" };
+
+const results = [];
+function record(id, name, ok, detail) {
+  results.push({ id, name, ok });
+  console.log((ok ? "PASS " : "FAIL ") + id.padEnd(4) + name + (detail ? "  -> " + detail : ""));
+}
+
+function startServer() {
+  return new Promise(resolve => {
+    const server = http.createServer((req, res) => {
+      const urlPath = decodeURIComponent(req.url.split("?")[0]);
+      const file = path.join(ROOT, urlPath === "/" ? "index.html" : urlPath);
+      if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+        res.writeHead(404); res.end("not found"); return;
+      }
+      res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
+      fs.createReadStream(file).pipe(res);
+    });
+    server.listen(0, "127.0.0.1", () => resolve(server));
+  });
+}
+
+(async () => {
+  const server = await startServer();
+  const base = "http://127.0.0.1:" + server.address().port + "/";
+  const browser = await chromium.launch();
+
+  async function newPage(width, height) {
+    const context = await browser.newContext({ viewport: { width, height: height || 900 } });
+    const page = await context.newPage();
+    page.problems = [];
+    page.on("console", m => { if (m.type() === "error") page.problems.push("console: " + m.text()); });
+    page.on("pageerror", e => page.problems.push("pageerror: " + e.message));
+    page.on("requestfailed", r => page.problems.push("failed: " + r.url()));
+    page.on("response", r => { if (r.status() >= 400) page.problems.push(r.status() + " " + r.url()); });
+    return page;
+  }
+
+  // T1 five pages served over HTTP
+  {
+    let ok = 0;
+    for (const p of PAGES) { const r = await fetch(base + p); if (r.status === 200) ok++; }
+    record("T1", "Five pages served over HTTP", ok === 5, "status 200 for " + ok + " of 5");
+  }
+
+  // T2 internal links resolve
+  {
+    const page = await newPage(1280);
+    const links = new Set();
+    for (const p of PAGES) {
+      await page.goto(base + p);
+      (await page.$$eval("a[href]", as => as.map(a => a.getAttribute("href")))).forEach(h => {
+        if (!/^(https?:|mailto:|#)/.test(h)) links.add(h);
+      });
+    }
+    let ok = 0;
+    for (const l of links) { const r = await fetch(base + l); if (r.status === 200) ok++; }
+    record("T2", "Internal links resolve", ok === links.size, ok + " of " + links.size + " unique links");
+    await page.context().close();
+  }
+
+  // T3 console errors and failed requests
+  {
+    const page = await newPage(1280);
+    let problems = [];
+    for (const p of PAGES) { await page.goto(base + p); await page.waitForLoadState("load"); }
+    problems = page.problems;
+    record("T3", "Console errors and failed requests", problems.length === 0, problems.length + " problems" + (problems.length ? ": " + problems.slice(0, 3).join(" | ") : ""));
+    await page.context().close();
+  }
+
+  // T4 no sideways scrolling
+  {
+    let ok = 0, total = 0;
+    for (const w of [1280, 768, 375]) {
+      const page = await newPage(w, 800);
+      for (const p of PAGES) {
+        await page.goto(base + p);
+        const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+        total++; if (fits) ok++;
+      }
+      await page.context().close();
+    }
+    record("T4", "No sideways scrolling at 1280, 768, 375 px", ok === total, ok + " of " + total + " checks");
+  }
+
+  // T5 mobile menu
+  {
+    const page = await newPage(375, 800);
+    await page.goto(base + "index.html");
+    const btn = page.locator(".menu-btn");
+    const before = await btn.getAttribute("aria-expanded");
+    const hiddenBefore = !(await page.locator("header nav ul").isVisible());
+    await btn.click();
+    const opened = await btn.getAttribute("aria-expanded");
+    const shownAfter = await page.locator("header nav ul").isVisible();
+    await btn.click();
+    const closed = await btn.getAttribute("aria-expanded");
+    record("T5", "Mobile menu opens and closes", before === "false" && hiddenBefore && opened === "true" && shownAfter && closed === "false", "aria-expanded " + opened + ", then " + closed);
+    await page.context().close();
+  }
+
+  async function fillValid(page) {
+    await page.fill("#name", "Mayank Tripathi");
+    await page.fill("#email", "mayank@example.com");
+    await page.fill("#phone", "98765 43210");
+    await page.selectOption("#visit", "Tourist");
+    await page.fill("#msg", "Is the Red Fort open on Mondays?");
+    await page.check("#consent");
+  }
+
+  // T6 empty contact form
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "contact.html");
+    await page.click("button[type=submit]");
+    const errors = await page.$$eval("span.error", els => els.filter(e => e.textContent.trim() !== "").length);
+    const alertText = await page.locator(".alert").innerText();
+    record("T6", "Empty contact form", errors === 5 && /Please fix 5 fields/.test(alertText), errors + " field errors, alert: \"" + alertText + "\"");
+    await page.context().close();
+  }
+
+  // T7 wrong email, phone, past date, short message
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "contact.html");
+    await fillValid(page);
+    await page.fill("#email", "not-an-email");
+    await page.fill("#phone", "12345");
+    await page.fill("#date", "2020-01-01");
+    await page.fill("#msg", "short");
+    await page.click("button[type=submit]");
+    const msgs = await page.$$eval("span.error", els => els.map(e => e.textContent.trim()).filter(Boolean));
+    const alertText7 = await page.locator(".alert").innerText();
+    record("T7", "Wrong email, phone, past date, short message", msgs.length === 4 && /Please fix 4 fields/.test(alertText7), msgs.length + " rejected: " + msgs.join(" / "));
+    await page.context().close();
+  }
+
+  // T8 + T9 valid submission and local storage
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "contact.html");
+    await fillValid(page);
+    const future = new Date(); future.setDate(future.getDate() + 10);
+    await page.fill("#date", future.toISOString().slice(0, 10));
+    await page.click("button[type=submit]");
+    const alertText = await page.locator(".alert").innerText();
+    const nameAfter = await page.inputValue("#name");
+    const msgAfter = await page.inputValue("#msg");
+    const consentAfter = await page.isChecked("#consent");
+    record("T8", "Valid submission", /Thank you, Mayank Tripathi/.test(alertText) && nameAfter === "" && msgAfter === "" && !consentAfter, "alert: \"" + alertText + "\"; form cleared: " + (nameAfter === "" && msgAfter === ""));
+    const count = await page.evaluate(() => JSON.parse(localStorage.getItem("dht-enquiries") || "[]").length);
+    const draftGone = await page.evaluate(() => localStorage.getItem("dht-draft") === null);
+    record("T9", "Enquiry saved in local storage", count === 1 && draftGone, count + " record stored");
+    await page.context().close();
+  }
+
+  // T10 visit planner
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "monuments.html");
+    const status = page.locator("#planner .js-status");
+    const none = await status.innerText();
+    const boxes = page.locator("#planner input[type=checkbox]");
+    for (let i = 0; i < 4; i++) await boxes.nth(i).check();
+    const four = await status.innerText();
+    for (let i = 4; i < 6; i++) await boxes.nth(i).check();
+    const six = await status.innerText();
+    record("T10", "Visit planner with 0, 4 and 6 places", /Select at least one/.test(none) && /about 2 days/.test(four) && /about 2 days/.test(six), "\"" + none + "\" | \"" + four + "\" | \"" + six + "\"");
+    await page.context().close();
+  }
+
+  // T11 table search, filter, sort
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "monuments.html");
+    const visibleRows = () => page.$$eval("tbody tr", rs => rs.filter(r => !r.hidden).length);
+    await page.fill("#tableSearch", "mughal");
+    const searched = await visibleRows();
+    await page.fill("#tableSearch", "");
+    await page.selectOption("#statusFilter", "unesco");
+    const filtered = await visibleRows();
+    await page.selectOption("#statusFilter", "all");
+    await page.click("thead th:nth-child(3) .sort");
+    const first = await page.locator("tbody tr").first().locator("th").innerText();
+    record("T11", "Table search, UNESCO filter, sort", searched === 3 && filtered === 3 && /Qutb Minar/.test(first), searched + " rows, " + filtered + " rows, first after sort: " + first);
+    await page.context().close();
+  }
+
+  // T12 gallery viewer, no broken images
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "gallery.html");
+    await page.waitForLoadState("load");
+    await page.locator(".gallery figure").first().click();
+    const opened = await page.locator(".viewer").isVisible();
+    const cap1 = await page.locator(".viewer-caption").innerText();
+    await page.keyboard.press("ArrowRight");
+    const cap2 = await page.locator(".viewer-caption").innerText();
+    await page.keyboard.press("Escape");
+    const closed = !(await page.locator(".viewer").isVisible());
+    const broken = await page.$$eval(".gallery img", imgs => imgs.filter(i => !i.complete || i.naturalWidth === 0).length);
+    record("T12", "Gallery photo viewer", opened && cap1 !== cap2 && closed && broken === 0, "opens, moves on, closes; " + broken + " broken images");
+    await page.context().close();
+  }
+
+  // T13 festival search and countdown
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "festivals.html");
+    const countdown = await page.locator("#countdown").innerText();
+    await page.fill("#festSearch", "holi");
+    const shown = await page.$$eval(".fest .card", cs => cs.filter(c => !c.hidden).length);
+    record("T13", "Festival search and countdown", shown === 1 && /Republic Day/.test(countdown), shown + " result for \"holi\"; countdown: \"" + countdown + "\"");
+    await page.context().close();
+  }
+
+  // T14 dark mode remembered on the next page
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "index.html");
+    await page.click("#darkBtn");
+    const onHere = await page.evaluate(() => document.body.classList.contains("dark"));
+    await page.click("nav a[href='monuments.html']");
+    await page.waitForURL("**/monuments.html");
+    const onNext = await page.evaluate(() => document.body.classList.contains("dark"));
+    record("T14", "Dark mode remembered on the next page", onHere && onNext);
+    await page.context().close();
+  }
+
+  // T15 lang, one h1, alt text, labels, unique ids
+  {
+    const page = await newPage(1280);
+    let good = 0;
+    const why = [];
+    for (const p of PAGES) {
+      await page.goto(base + p);
+      const r = await page.evaluate(() => {
+        const out = {};
+        out.lang = !!document.documentElement.lang;
+        out.h1 = document.querySelectorAll("h1").length === 1;
+        out.alt = Array.from(document.images).every(i => i.hasAttribute("alt") && i.getAttribute("alt").trim() !== "");
+        out.labels = Array.from(document.querySelectorAll("input, select, textarea")).every(el => {
+          if (el.type === "hidden") return true;
+          return (el.id && document.querySelector("label[for='" + el.id + "']")) || el.closest("label") || el.getAttribute("aria-label");
+        });
+        const ids = Array.from(document.querySelectorAll("[id]")).map(e => e.id);
+        out.ids = new Set(ids).size === ids.length;
+        return out;
+      });
+      if (Object.values(r).every(Boolean)) good++; else why.push(p + " " + JSON.stringify(r));
+    }
+    record("T15", "lang, one h1, alt text, labels, unique ids", good === 5, "passed on " + good + " of 5 pages" + (why.length ? ": " + why[0] : ""));
+    await page.context().close();
+  }
+
+  // T16 keyboard Tab reaches links and fields
+  {
+    const page = await newPage(1280);
+    await page.goto(base + "contact.html");
+    const seen = new Set();
+    for (let i = 0; i < 30; i++) {
+      await page.keyboard.press("Tab");
+      seen.add(await page.evaluate(() => { const a = document.activeElement; return a.tagName + (a.id ? "#" + a.id : ""); }));
+    }
+    const needed = ["A", "INPUT#name", "INPUT#email", "SELECT#visit", "TEXTAREA#msg", "INPUT#consent"];
+    const ok = needed.every(n => seen.has(n));
+    record("T16", "Keyboard Tab reaches links and fields", ok, ok ? "links and every field reached" : "missing: " + needed.filter(n => !seen.has(n)).join(", "));
+    await page.context().close();
+  }
+
+  await browser.close();
+  server.close();
+
+  const passed = results.filter(r => r.ok).length;
+  console.log("\n" + passed + " of " + results.length + " checks passed");
+  process.exit(passed === results.length ? 0 : 1);
+})().catch(err => { console.error(err); process.exit(2); });
