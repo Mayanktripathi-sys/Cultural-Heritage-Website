@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Contact | Delhi Heritage Trail</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<h1>Delhi Heritage Trail</h1>
+<p>A plain-language guide to the city's monuments, traditions and festivals</p>
+<nav aria-label="Main menu"><ul><li><a href="index.html">Home</a></li><li><a href="monuments.html">Monuments</a></li><li><a href="gallery.html">Gallery</a></li><li><a href="festivals.html">Festivals</a></li><li><a href="contact.html" aria-current="page">Contact</a></li></ul></nav>
+</header>
+<main>
+<h2>Contact us</h2>
+<p>Questions about a route or a monument? Fill in the form. Fields marked * are required.</p>
+<form action="" method="post">
+<p><label for="name">Full name *</label><input type="text" id="name" name="name" required></p>
+<p><label for="email">Email *</label><input type="email" id="email" name="email" required></p>
+<p><label for="phone">Phone</label><input type="tel" id="phone" name="phone"></p>
+<p><label for="visit">Visit type</label><select id="visit" name="visit"><option value="">Select a visit type</option><option>Tourist</option><option>School or college group</option><option>Researcher or student</option><option>Local resident</option></select></p>
+<p><label for="date">Preferred date</label><input type="date" id="date" name="date"></p>
+<p><label for="msg">Message *</label><textarea id="msg" name="msg" rows="5" required></textarea></p>
+<p><label><input type="checkbox" id="consent" name="consent" required> I agree to be contacted about this enquiry. *</label></p>
+<button type="submit">Send enquiry</button>
+</form>
+</main>
+<footer><p>Delhi Heritage Trail &middot; B.Tech CSE (Data Science), NIET Greater Noida &middot; Web Designing capstone, Team 15 &middot; SDG 11</p></footer>
+<script src="script.js"></script>
+</body>
+</html>
